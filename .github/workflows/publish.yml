@@ -1,0 +1,35 @@
+name: Download and Release LineageOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download LineageOS image
+        run: |
+          curl -L --fail --retry 5 \
+            "https://store1.gofile.io/download/web/bbb999f3-6f1b-4116-924a-21131d931c42/LineageOS-24.0-UNOFFICIAL-20261008-GSI-arm64_ab-vanilla.img.xz" \
+            -o LineageOS-24.0-UNOFFICIAL-20261008-GSI-arm64_ab-vanilla.img.xz
+
+      - name: Verify download
+        run: |
+          ls -lh LineageOS-24.0-UNOFFICIAL-20261008-GSI-arm64_ab-vanilla.img.xz
+          file LineageOS-24.0-UNOFFICIAL-20261008-GSI-arm64_ab-vanilla.img.xz
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.AUTH }}
+        run: |
+          gh release create 20261008 \
+            LineageOS-24.0-UNOFFICIAL-20261008-GSI-arm64_ab-vanilla.img.xz \
+            --repo Kyros70/Lineage_treble \
+            --title "LineageOS 24.0 (A17)" \
+            --notes "### LineageOS Android 17!
+
+          **Changelog:**
+          - Initial release.
+
+          #### VNDK 31 and higher supported only."
