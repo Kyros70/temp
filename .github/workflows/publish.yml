@@ -19,17 +19,4 @@ jobs:
           ls -lh LineageOS-24.0-UNOFFICIAL-20261008-GSI-arm64_ab-vanilla.img.xz
           file LineageOS-24.0-UNOFFICIAL-20261008-GSI-arm64_ab-vanilla.img.xz
 
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.AUTH }}
-        run: |
-          gh release create 20261008 \
-            LineageOS-24.0-UNOFFICIAL-20261008-GSI-arm64_ab-vanilla.img.xz \
-            --repo Kyros70/Lineage_treble \
-            --title "LineageOS 24.0 (A17)" \
-            --notes "### LineageOS Android 17!
-
-          **Changelog:**
-          - Initial release.
-
-          #### VNDK 31 and higher supported only."
+      
