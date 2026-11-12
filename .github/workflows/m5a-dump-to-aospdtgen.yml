@@ -65,10 +65,12 @@ jobs:
           rm -rf fw
           ls -lh firmware.zip
 
-      - name: Run dumpyara
+      - name: Run dumpyara without dummy tree
         run: |
           cd dumpyara
-          bash dumpyara.sh "$GITHUB_WORKSPACE/firmware.zip"
+          sed -i '\|# Generate dummy device tree|,\|rm -rf "${WORKING}/aosp-device-tree"|d' dumpyara.sh
+          bash -n dumpyara.sh
+          bash dumpyara.sh "$GITHUB_WORKSPACE/firmware.zip" || true
 
       - name: Locate dump folder
         run: |
