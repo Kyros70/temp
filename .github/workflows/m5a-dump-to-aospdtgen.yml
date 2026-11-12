@@ -1,4 +1,4 @@
-name: M5A dump to aospdtgen branch
+name: M5A partitions to aospdtgen branch
 
 on:
   workflow_dispatch:
@@ -9,18 +9,24 @@ on:
       branch:
         description: Branch to push to in Kyros70/m5a-aospdtgen
         default: dumpyara
+      prune_system_apks:
+        description: Delete apk/jar/odex/vdex/fonts from system, system_ext and product
+        type: boolean
+        default: false
 
 jobs:
   dump:
     runs-on: ubuntu-latest
+    timeout-minutes: 340
     env:
       PAT: ${{ secrets.PAT }}
       FILE_ID: ${{ inputs.file_id }}
       BRANCH: ${{ inputs.branch }}
+      PRUNE: ${{ inputs.prune_system_apks }}
     steps:
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
 
       - uses: actions/setup-python@v5
@@ -30,11 +36,12 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y unzip zip p7zip-full lz4 android-sdk-libsparse-utils
+          sudo apt-get install -y unzip zip p7zip-full lz4 cpio file
           pip install gdown
-          git clone --depth=1 https://github.com/AndroidDumps/dumpyara
-          (cd dumpyara && bash setup.sh)
+          git clone --depth=1 https://github.com/AndroidDumps/Firmware_extractor fe
           git clone --depth=1 https://github.com/bismoy-bot/PAC-Extractor
+          git clone --depth=1 https://github.com/aosp-mirror/platform_system_tools_mkbootimg mkbootimg
+          chmod +x fe/tools/lpunpack fe/tools/fsck.erofs fe/tools/simg2img
 
       - name: Download stock zip
         run: gdown "$FILE_ID" -O stock.zip
@@ -48,63 +55,134 @@ jobs:
           test -n "$PAC"
           python3 PAC-Extractor/extractor.py "$PAC" pacout
           rm -rf zipout
-          find pacout -type f -printf '%s %p\n' | sort -n | tail -n 30
+          find pacout -type f -printf '%s %p\n' | sort -n | tail -n 40
 
-      - name: Build firmware zip from super.img and boot images
+      - name: Unpack super.img
         run: |
-          mkdir -p fw
+          set -euo pipefail
           SUPER=$(find pacout -type f -iname 'super*.img' | head -n1)
           test -n "$SUPER"
-          cp "$SUPER" fw/super.img
+          mkdir -p work/parts
+          if [ "$(head -c4 "$SUPER" | xxd -p)" = "3aff26ed" ]; then
+            fe/tools/simg2img "$SUPER" work/super.raw
+          else
+            cp "$SUPER" work/super.raw
+          fi
+          rm -f "$SUPER"
+          fe/tools/lpunpack work/super.raw work/parts
+          rm -f work/super.raw
+          ls -lh work/parts
+
+      - name: Extract partitions
+        run: |
+          set -euo pipefail
+          mkdir -p dump
+          cd work/parts
+          for img in *.img; do
+            name="${img%.img}"
+            case "$name" in
+              *_b) continue ;;
+              *_a) name="${name%_a}" ;;
+            esac
+            [ -s "$img" ] || continue
+            if [ "$(head -c4 "$img" | xxd -p)" = "3aff26ed" ]; then
+              "$GITHUB_WORKSPACE/fe/tools/simg2img" "$img" "$img.raw"
+              mv "$img.raw" "$img"
+            fi
+            out="$GITHUB_WORKSPACE/dump/$name"
+            mkdir -p "$out"
+            info=$(file -s "$img")
+            echo "$name: $info"
+            if echo "$info" | grep -qi erofs; then
+              "$GITHUB_WORKSPACE/fe/tools/fsck.erofs" --extract="$out" "$img" > /dev/null
+            else
+              7z -snld x "$img" -y -o"$out" > /dev/null
+            fi
+            rm -f "$img"
+            echo "$name files: $(find "$out" | wc -l)"
+          done
+
+      - name: Boot images and ramdisks
+        run: |
+          cd "$GITHUB_WORKSPACE"
           for n in boot vendor_boot dtbo vbmeta vbmeta_system vbmeta_vendor; do
             f=$(find pacout -type f -iname "$n.img" | head -n1)
-            if [ -n "$f" ]; then cp "$f" fw/; fi
+            if [ -n "$f" ]; then cp "$f" "dump/$n.img"; fi
           done
-          rm -rf pacout
-          (cd fw && zip -0 ../firmware.zip *)
-          rm -rf fw
-          ls -lh firmware.zip
-
-      - name: Run dumpyara without dummy tree
-        run: |
-          cd dumpyara
-          sed -i '\|# Generate dummy device tree|,\|rm -rf "${WORKING}/aosp-device-tree"|d' dumpyara.sh
-          bash -n dumpyara.sh
-          bash dumpyara.sh "$GITHUB_WORKSPACE/firmware.zip" || true
-
-      - name: Locate dump folder
-        run: |
-          cd dumpyara
-          D=$(find working -maxdepth 3 -type d -name system -printf '%h\n' | awk '{print length, $0}' | sort -n | head -n1 | cut -d' ' -f2-)
-          test -n "$D"
-          echo "DUMP=$PWD/$D" >> "$GITHUB_ENV"
-          ls -lah "$D"
-
-      - name: Prune dump
-        run: |
-          cd "$DUMP"
-          for p in system system_ext product; do
-            if [ -d "$p" ]; then
-              find "$p" -type f \( -name '*.apk' -o -name '*.jar' -o -name '*.odex' -o -name '*.vdex' -o -name '*.art' -o -name '*.oat' -o -name '*.ttf' -o -name '*.otf' \) -delete
+          for n in boot vendor_boot; do
+            if [ -f "dump/$n.img" ]; then
+              mkdir -p "dump/${n}_unpacked/ramdisk"
+              python3 mkbootimg/unpack_bootimg.py --boot_img "dump/$n.img" --out "dump/${n}_unpacked" > "dump/${n}_unpacked/header.txt" || true
+              for rd in dump/${n}_unpacked/*ramdisk*; do
+                [ -f "$rd" ] || continue
+                d="dump/${n}_unpacked/ramdisk/$(basename "$rd")"
+                mkdir -p "$d"
+                (cd "$d" && (lz4 -dc "$GITHUB_WORKSPACE/$rd" 2>/dev/null || cat "$GITHUB_WORKSPACE/$rd") | cpio -idm 2>/dev/null) || true
+              done
             fi
           done
-          find . -type f -size +95M -printf '%P\n' > "$GITHUB_WORKSPACE/LARGE_FILES.txt"
-          find . -type f -size +95M -delete
-          cp "$GITHUB_WORKSPACE/LARGE_FILES.txt" ./LARGE_FILES.txt
+          rm -rf pacout work
+          ls -la dump
+
+      - name: Summary files
+        run: |
+          cd dump
+          find . -path ./.git -prune -o -type f -o -type l | sed 's|^\./||' | sort > all_files.txt
+          wc -l all_files.txt
+          for p in vendor system system_ext product odm; do
+            for f in $p/build.prop $p/system/build.prop; do [ -f "$f" ] && echo "== $f" && grep -E "ro\.(build\.(fingerprint|version|id|ab_update)|product\.(board|device|model|manufacturer)|vndk|board\.platform|boot\.dynamic)" "$f"; done
+          done > board-info.txt || true
+
+      - name: Prune
+        run: |
+          cd dump
+          if [ "$PRUNE" = "true" ]; then
+            for p in system system_ext product; do
+              [ -d "$p" ] && find "$p" -type f \( -name '*.apk' -o -name '*.jar' -o -name '*.odex' -o -name '*.vdex' -o -name '*.art' -o -name '*.oat' -o -name '*.ttf' -o -name '*.otf' \) -delete
+            done
+          fi
+          : > LARGE_FILES.txt
+          find . -type f -size +95M -not -path './.git/*' -print0 | while IFS= read -r -d '' f; do
+            parts=$(( ($(stat -c %s "$f") + 94371839) / 94371840 ))
+            split -b 90M -d -a 3 "$f" "$f.part"
+            rm -f "$f"
+            echo "$f -> $parts parts, rejoin with: cat '$f.part'* > '$f'" >> LARGE_FILES.txt
+          done
+          cat LARGE_FILES.txt
           du -sh .
           du -sh * | sort -h | tail -n 15
 
       - name: Push to m5a-aospdtgen
         run: |
+          set -euo pipefail
           git config --global user.name "Kyros70"
           git config --global user.email "218506751+Kyros70@users.noreply.github.com"
           git config --global http.postBuffer 524288000
-          cd "$DUMP"
+          git config --global http.version HTTP/1.1
+          cd dump
           git init -q -b "$BRANCH"
           git remote add origin "https://x-access-token:${PAT}@github.com/Kyros70/m5a-aospdtgen.git"
-          for item in $(ls -A | grep -v '^.git$'); do
-            git add -A -- "$item"
-            git commit -qm "M5A stock dump: $item" || true
-            git push -q origin "$BRANCH" --force
+          push() {
+            for i in 1 2 3; do
+              git push -q origin "$BRANCH" --force && return 0
+              sleep 20
+            done
+            return 1
+          }
+          add_commit_push() {
+            git add -A -- "$1"
+            if ! git diff --cached --quiet; then
+              git commit -qm "M5A stock dump: $1"
+              push
+            fi
+          }
+          for top in $(ls -A | grep -v '^\.git$'); do
+            if [ -d "$top" ]; then
+              for child in $(ls -A "$top"); do
+                add_commit_push "$top/$child"
+              done
+            else
+              add_commit_push "$top"
+            fi
           done
           git ls-remote --heads origin
