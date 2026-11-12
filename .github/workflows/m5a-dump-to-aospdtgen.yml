@@ -1,0 +1,108 @@
+name: M5A dump to aospdtgen branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: Google Drive file id of the stock zip
+        default: 1Zym11jucMp-BnYvk9qhpChoPkVqmIae7
+      branch:
+        description: Branch to push to in Kyros70/m5a-aospdtgen
+        default: dumpyara
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    env:
+      PAT: ${{ secrets.PAT }}
+      FILE_ID: ${{ inputs.file_id }}
+      BRANCH: ${{ inputs.branch }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip zip p7zip-full lz4 android-sdk-libsparse-utils
+          pip install gdown
+          git clone --depth=1 https://github.com/AndroidDumps/dumpyara
+          (cd dumpyara && bash setup.sh)
+          git clone --depth=1 https://github.com/bismoy-bot/PAC-Extractor
+
+      - name: Download stock zip
+        run: gdown "$FILE_ID" -O stock.zip
+
+      - name: Extract PAC
+        run: |
+          mkdir -p zipout pacout
+          unzip -o stock.zip -d zipout
+          rm -f stock.zip
+          PAC=$(find zipout -iname '*.pac' | head -n1)
+          test -n "$PAC"
+          python3 PAC-Extractor/extractor.py "$PAC" pacout
+          rm -rf zipout
+          find pacout -type f -printf '%s %p\n' | sort -n | tail -n 30
+
+      - name: Build firmware zip from super.img and boot images
+        run: |
+          mkdir -p fw
+          SUPER=$(find pacout -type f -iname 'super*.img' | head -n1)
+          test -n "$SUPER"
+          cp "$SUPER" fw/super.img
+          for n in boot vendor_boot dtbo vbmeta vbmeta_system vbmeta_vendor; do
+            f=$(find pacout -type f -iname "$n.img" | head -n1)
+            if [ -n "$f" ]; then cp "$f" fw/; fi
+          done
+          rm -rf pacout
+          (cd fw && zip -0 ../firmware.zip *)
+          rm -rf fw
+          ls -lh firmware.zip
+
+      - name: Run dumpyara
+        run: |
+          cd dumpyara
+          bash dumpyara.sh "$GITHUB_WORKSPACE/firmware.zip"
+
+      - name: Locate dump folder
+        run: |
+          cd dumpyara
+          D=$(find working -maxdepth 3 -type d -name system -printf '%h\n' | awk '{print length, $0}' | sort -n | head -n1 | cut -d' ' -f2-)
+          test -n "$D"
+          echo "DUMP=$PWD/$D" >> "$GITHUB_ENV"
+          ls -lah "$D"
+
+      - name: Prune dump
+        run: |
+          cd "$DUMP"
+          for p in system system_ext product; do
+            if [ -d "$p" ]; then
+              find "$p" -type f \( -name '*.apk' -o -name '*.jar' -o -name '*.odex' -o -name '*.vdex' -o -name '*.art' -o -name '*.oat' -o -name '*.ttf' -o -name '*.otf' \) -delete
+            fi
+          done
+          find . -type f -size +95M -printf '%P\n' > "$GITHUB_WORKSPACE/LARGE_FILES.txt"
+          find . -type f -size +95M -delete
+          cp "$GITHUB_WORKSPACE/LARGE_FILES.txt" ./LARGE_FILES.txt
+          du -sh .
+          du -sh * | sort -h | tail -n 15
+
+      - name: Push to m5a-aospdtgen
+        run: |
+          git config --global user.name "Kyros70"
+          git config --global user.email "218506751+Kyros70@users.noreply.github.com"
+          git config --global http.postBuffer 524288000
+          cd "$DUMP"
+          git init -q -b "$BRANCH"
+          git remote add origin "https://x-access-token:${PAT}@github.com/Kyros70/m5a-aospdtgen.git"
+          for item in $(ls -A | grep -v '^.git$'); do
+            git add -A -- "$item"
+            git commit -qm "M5A stock dump: $item" || true
+            git push -q origin "$BRANCH" --force
+          done
+          git ls-remote --heads origin
