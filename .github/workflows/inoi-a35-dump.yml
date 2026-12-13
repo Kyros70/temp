@@ -33,8 +33,20 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           SUDO=""
           if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
-          $SUDO apt-get update
-          $SUDO apt-get install -y p7zip-full android-sdk-libsparse-utils python3-venv xz-utils file git curl
+          echo "== network diagnostics =="
+          id; cat /etc/resolv.conf || true
+          for i in $(seq 1 30); do
+            if getent hosts archive.ubuntu.com >/dev/null; then echo "DNS ok after $i tries"; break; fi
+            echo "waiting for DNS ($i/30)"; sleep 10
+          done
+          getent hosts archive.ubuntu.com github.com drive.google.com pypi.org || true
+          ok=0
+          for i in 1 2 3 4 5; do
+            if $SUDO apt-get -o Acquire::Retries=5 update && \
+               $SUDO apt-get -o Acquire::Retries=5 install -y p7zip-full android-sdk-libsparse-utils python3-venv xz-utils file git curl; then ok=1; break; fi
+            echo "apt failed, retry $i/5"; sleep 20
+          done
+          [ "$ok" = 1 ] || { echo "::error::apt could not reach the Ubuntu mirrors; check the namespace-profile-kyros network/egress settings"; exit 1; }
           python3 -m venv "$HOME/venv"
           "$HOME/venv/bin/pip" install --quiet gdown
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor "$HOME/pacx"
