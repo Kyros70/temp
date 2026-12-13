@@ -23,40 +23,24 @@ env:
 
 jobs:
   dump:
-    runs-on: namespace-profile-kyros
+    runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
 
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+
       - name: Install tools
         run: |
-          export DEBIAN_FRONTEND=noninteractive
-          SUDO=""
-          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
-          echo "== network diagnostics =="
-          id; cat /etc/resolv.conf || true
-          for i in $(seq 1 30); do
-            if getent hosts archive.ubuntu.com >/dev/null; then echo "DNS ok after $i tries"; break; fi
-            echo "waiting for DNS ($i/30)"; sleep 10
-          done
-          getent hosts archive.ubuntu.com github.com drive.google.com pypi.org || true
-          ok=0
-          for i in 1 2 3 4 5; do
-            if $SUDO apt-get -o Acquire::Retries=5 update && \
-               $SUDO apt-get -o Acquire::Retries=5 install -y p7zip-full android-sdk-libsparse-utils python3-venv xz-utils file git curl; then ok=1; break; fi
-            echo "apt failed, retry $i/5"; sleep 20
-          done
-          [ "$ok" = 1 ] || { echo "::error::apt could not reach the Ubuntu mirrors; check the namespace-profile-kyros network/egress settings"; exit 1; }
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full android-sdk-libsparse-utils python3-venv
           python3 -m venv "$HOME/venv"
           "$HOME/venv/bin/pip" install --quiet gdown
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor "$HOME/pacx"
           git clone --depth 1 https://github.com/unix3dgforce/lpunpack "$HOME/lpunpack"
-          if ! command -v gh >/dev/null; then
-            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | $SUDO dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
-            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | $SUDO tee /etc/apt/sources.list.d/github-cli.list
-            $SUDO apt-get update && $SUDO apt-get install -y gh
-          fi
-          df -h .
 
       - name: Download firmware from Google Drive
         run: |
@@ -151,18 +135,20 @@ jobs:
           {
             echo "# git (dump/)"
             (cd dump && find . -type f ! -name MANIFEST.txt -exec sha256sum {} + | sort -k2)
-            echo "# release (original, uncompressed)"
+            echo "# release (original images)"
             (cd work/rel && sha256sum * 2>/dev/null || true)
           } > dump/MANIFEST.txt
           cat dump/MANIFEST.txt
 
-      - name: Compress release assets (2 GiB limit per asset)
+      - name: Split release assets over 2 GiB (smaller files are uploaded as-is)
         run: |
           cd work/rel
           shopt -s nullglob
           for f in *; do
-            7z a -t7z -mx=5 -mmt=on -v1900m "$f.7z" "$f"
-            rm -f "$f"
+            if [ "$(stat -c %s "$f")" -gt $((1900 * 1024 * 1024)) ]; then
+              7z a -t7z -mx=1 -mmt=on -v1900m "$f.7z" "$f"
+              rm -f "$f"
+            fi
           done
           ls -lh
 
@@ -176,7 +162,7 @@ jobs:
           if [ "${#assets[@]}" -eq 0 ]; then echo "nothing for release"; exit 0; fi
           gh release create "$TAG" "${assets[@]}" \
             --title "INOI A35 dump #${{ github.run_number }}" \
-            --notes "vendor, vendor_dlkm and any other image over ${MAX_GIT_MB}MB from the INOI A35 firmware. 7z compressed, multi-part (.7z.001, .7z.002, ...). sha256 of the originals is in dump/MANIFEST.txt on branch inoi_a35." \
+            --notes "vendor, vendor_dlkm and any other image over ${MAX_GIT_MB}MB from the INOI A35 firmware. Files over 1.9 GB are split into 7z parts (.7z.001, .7z.002, ...), the rest are raw images. sha256 of the originals is in dump/MANIFEST.txt on branch inoi_a35." \
             --target "${{ github.sha }}"
           echo "Release: $TAG" >> "$GITHUB_STEP_SUMMARY"
 
