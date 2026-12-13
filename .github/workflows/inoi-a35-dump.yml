@@ -85,7 +85,7 @@ jobs:
           mkdir -p dump work/rel work/lp
 
           # --- locate super ---
-          SUPER="$(find "$SRC" -type f -iname 'super*.img' -print -quit)"
+          SUPER="$(find "$SRC" -type f -iname 'super.*' -print -quit)"
           if [ -n "$SUPER" ]; then
             echo "super found: $SUPER"
             magic="$(head -c4 "$SUPER" | od -An -tx1 | tr -d ' \n')"
@@ -107,7 +107,7 @@ jobs:
           # --- vendor / vendor_dlkm: always go to release ---
           for n in vendor vendor_dlkm; do
             f=""
-            for c in "work/lp/$n.img" "work/lp/${n}_a.img" "$(find "$SRC" -type f -name "$n.img" -print -quit)"; do
+            for c in "work/lp/$n.img" "work/lp/${n}_a.img" "$(find "$SRC" -type f \( -name "$n.img" -o -name "${n}_a.img" -o -name "$n.bin" -o -name "${n}_a.bin" \) -print -quit)"; do
               if [ -n "$c" ] && [ -f "$c" ]; then f="$c"; break; fi
             done
             if [ -z "$f" ]; then
