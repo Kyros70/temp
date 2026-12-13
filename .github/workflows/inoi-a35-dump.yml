@@ -1,0 +1,175 @@
+name: Dump INOI A35 firmware
+
+on:
+  push:
+    branches: [inoi_a35]
+    paths: [".github/workflows/inoi-a35-dump.yml"]
+  workflow_dispatch:
+    inputs:
+      gdrive_id:
+        description: "Google Drive file ID of the firmware .7z"
+        default: "1zCBId1fp5kRsZ_s6lAjjgChknZuOWBCN"
+      archive_password:
+        description: "7z password (leave empty if none)"
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  GDRIVE_ID: ${{ inputs.gdrive_id || '1zCBId1fp5kRsZ_s6lAjjgChknZuOWBCN' }}
+  ARCHIVE_PASSWORD: ${{ inputs.archive_password }}
+  MAX_GIT_MB: 95
+
+jobs:
+  dump:
+    runs-on: namespace-profile-kyros
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full android-sdk-libsparse-utils python3-venv xz-utils file git curl
+          python3 -m venv "$HOME/venv"
+          "$HOME/venv/bin/pip" install --quiet gdown
+          git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor "$HOME/pacx"
+          git clone --depth 1 https://github.com/unix3dgforce/lpunpack "$HOME/lpunpack"
+          if ! command -v gh >/dev/null; then
+            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list
+            sudo apt-get update && sudo apt-get install -y gh
+          fi
+          df -h .
+
+      - name: Download firmware from Google Drive
+        run: |
+          mkdir -p work
+          "$HOME/venv/bin/gdown" "$GDRIVE_ID" -O work/firmware.7z
+          ls -lh work/firmware.7z
+          file work/firmware.7z
+
+      - name: Extract archive
+        run: |
+          mkdir -p work/fw
+          if [ -n "$ARCHIVE_PASSWORD" ]; then
+            7z x work/firmware.7z -owork/fw -y -p"$ARCHIVE_PASSWORD"
+          else
+            7z x work/firmware.7z -owork/fw -y
+          fi
+          rm -f work/firmware.7z
+          echo "== archive contents =="
+          find work/fw -type f -printf '%s\t%P\n' | sort -k2
+          df -h .
+
+      - name: Detect PAC and extract (or use raw images)
+        run: |
+          mapfile -t PACS < <(find work/fw -type f -iname '*.pac')
+          if [ "${#PACS[@]}" -gt 0 ]; then
+            echo "PAC detected: ${PACS[*]}"
+            for p in "${PACS[@]}"; do
+              d=work/out
+              [ "${#PACS[@]}" -gt 1 ] && d="work/out/$(basename "${p%.*}")"
+              mkdir -p "$d"
+              python3 "$HOME/pacx/extractor.py" "$p" "$d"
+              rm -f "$p"
+            done
+            echo "SRC=work/out" >> "$GITHUB_ENV"
+          else
+            echo "No PAC found, dumping raw files as-is"
+            echo "SRC=work/fw" >> "$GITHUB_ENV"
+          fi
+
+      - name: Split super / pick partitions
+        run: |
+          mkdir -p dump work/rel work/lp
+
+          # --- locate super ---
+          SUPER="$(find "$SRC" -type f -iname 'super*.img' -print -quit)"
+          if [ -n "$SUPER" ]; then
+            echo "super found: $SUPER"
+            magic="$(head -c4 "$SUPER" | od -An -tx1 | tr -d ' \n')"
+            if [ "$magic" = "3aff26ed" ]; then
+              echo "super is sparse, converting"
+              simg2img "$SUPER" work/super.raw
+              rm -f "$SUPER"
+            else
+              mv "$SUPER" work/super.raw
+            fi
+            python3 "$HOME/lpunpack/lpunpack.py" --info work/super.raw work/lp | tee dump/super_info.txt || true
+            python3 "$HOME/lpunpack/lpunpack.py" work/super.raw work/lp
+            rm -f work/super.raw
+            ls -lh work/lp
+          else
+            echo "No super image found"
+          fi
+
+          # --- vendor / vendor_dlkm: always go to release ---
+          for n in vendor vendor_dlkm; do
+            f=""
+            for c in "work/lp/$n.img" "work/lp/${n}_a.img" "$(find "$SRC" -type f -name "$n.img" -print -quit)"; do
+              if [ -n "$c" ] && [ -f "$c" ]; then f="$c"; break; fi
+            done
+            if [ -z "$f" ]; then
+              echo "::warning::$n not found"
+              continue
+            fi
+            echo "release: $f"
+            mv "$f" "work/rel/$n.img"
+          done
+
+          # --- everything else: small -> git, big -> release ---
+          while IFS= read -r -d '' f; do
+            rel="${f#"$SRC"/}"
+            size="$(stat -c %s "$f")"
+            if [ "$size" -gt $((MAX_GIT_MB * 1024 * 1024)) ]; then
+              echo "big -> release: $rel"
+              mv "$f" "work/rel/$(echo "$rel" | tr '/' '_')"
+            else
+              mkdir -p "dump/$(dirname "$rel")"
+              mv "$f" "dump/$rel"
+            fi
+          done < <(find "$SRC" -type f -print0)
+
+          # --- manifest ---
+          {
+            echo "# git (dump/)"
+            (cd dump && find . -type f ! -name MANIFEST.txt -exec sha256sum {} + | sort -k2)
+            echo "# release (original, uncompressed)"
+            (cd work/rel && sha256sum * 2>/dev/null || true)
+          } > dump/MANIFEST.txt
+          cat dump/MANIFEST.txt
+
+      - name: Compress release assets (2 GiB limit per asset)
+        run: |
+          cd work/rel
+          shopt -s nullglob
+          for f in *; do
+            7z a -t7z -mx=5 -mmt=on -v1900m "$f.7z" "$f"
+            rm -f "$f"
+          done
+          ls -lh
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="a35-dump-${{ github.run_number }}"
+          shopt -s nullglob
+          assets=(work/rel/*)
+          if [ "${#assets[@]}" -eq 0 ]; then echo "nothing for release"; exit 0; fi
+          gh release create "$TAG" "${assets[@]}" \
+            --title "INOI A35 dump #${{ github.run_number }}" \
+            --notes "vendor, vendor_dlkm and any other image over ${MAX_GIT_MB}MB from the INOI A35 firmware. 7z compressed, multi-part (.7z.001, .7z.002, ...). sha256 of the originals is in dump/MANIFEST.txt on branch inoi_a35." \
+            --target "${{ github.sha }}"
+          echo "Release: $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit small partitions to branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dump
+          git commit -m "Add INOI A35 firmware dump (run ${{ github.run_number }})" || { echo "nothing to commit"; exit 0; }
+          git pull --rebase origin inoi_a35 || true
+          git push origin HEAD:inoi_a35
