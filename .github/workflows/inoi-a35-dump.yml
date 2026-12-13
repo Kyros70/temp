@@ -27,8 +27,6 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.PAT || github.token }}
 
       - name: Free disk space
         run: |
@@ -156,7 +154,7 @@ jobs:
 
       - name: Create release
         env:
-          GH_TOKEN: ${{ secrets.PAT || github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           TAG="a35-dump-${{ github.run_number }}"
           shopt -s nullglob
