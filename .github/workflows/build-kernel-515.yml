@@ -1,0 +1,157 @@
+name: Build UMS9230 5.15 kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Realme source branch (kernel and modules repos use the same name)"
+        default: "realme/ums9230_v_15.0"
+      lto:
+        description: "LTO: none (faster, safer) or thin (as shipped GKI)"
+        default: "none"
+        type: choice
+        options: [none, thin]
+      btf:
+        description: "Keep CONFIG_DEBUG_INFO_BTF (needs pahole, can fail)"
+        default: false
+        type: boolean
+      ext_modules:
+        description: "External modules under modules/: 'all' (from build.config), or space-separated paths relative to kernel5.15/, e.g. 'microarray touchscreen/odm/chipone_icnl__9916c'"
+        default: "microarray touchscreen/odm/chipone_icnl__9916c"
+
+permissions:
+  contents: write
+
+env:
+  KERNEL_REPO: https://github.com/realme-kernel-opensource/android_kernel_realme_ums9230
+  MODULES_REPO: https://github.com/realme-kernel-opensource/android_kernel_modules_and_devicetree_realme_ums9230
+  CLANG_VERSION: r450784e
+  BUILD_CONFIG: build.config/build.config.gki.aarch64.ums9230_user
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev lz4 zstd cpio dwarves device-tree-compiler rsync kmod python3 xz-utils
+
+      - name: Download AOSP clang ${{ env.CLANG_VERSION }}
+        run: |
+          mkdir -p "$HOME/clang" && cd "$HOME/clang"
+          ok=0
+          for ref in master-kernel-build-2022 android13-release master-kernel-build-2023 master; do
+            url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/$ref/clang-$CLANG_VERSION.tar.gz"
+            echo "trying $url"
+            if curl -fsSL --retry 3 -o clang.tgz "$url" && tar -xzf clang.tgz && ./bin/clang --version; then ok=1; break; fi
+            rm -rf ./* 
+          done
+          [ "$ok" = 1 ] || { echo "::error::could not download clang $CLANG_VERSION"; exit 1; }
+          rm -f clang.tgz
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+
+      - name: Clone sources
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/src" && cd "$GITHUB_WORKSPACE/src"
+          git clone --depth 1 -b "${{ inputs.branch }}" "$KERNEL_REPO" common
+          git clone --depth 1 -b "${{ inputs.branch }}" "$MODULES_REPO" modrepo
+          ln -s modrepo/bsp/modules modules
+          ls modules; head -5 common/Makefile
+
+      - name: Configure
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/src/common"
+          OUT="$GITHUB_WORKSPACE/out"; mkdir -p "$OUT"
+          KCONFIG_CONFIG="$PWD/arch/arm64/configs/ums9230_gki_defconfig" \
+            scripts/kconfig/merge_config.sh -m -r arch/arm64/configs/gki_defconfig arch/arm64/configs/sprd_gki_sharkl6.fragment
+          make O="$OUT" ARCH=arm64 LLVM=1 HOSTCC=gcc HOSTCXX=g++ ums9230_gki_defconfig
+          rm -f arch/arm64/configs/ums9230_gki_defconfig
+          if [ "${{ inputs.lto }}" = "none" ]; then
+            scripts/config --file "$OUT/.config" -d LTO_CLANG_THIN -d LTO_CLANG_FULL -e LTO_NONE -d CFI_CLANG -d CFI_PERMISSIVE
+          fi
+          if [ "${{ inputs.btf }}" != "true" ]; then
+            scripts/config --file "$OUT/.config" -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES
+          fi
+          make O="$OUT" ARCH=arm64 LLVM=1 HOSTCC=gcc HOSTCXX=g++ olddefconfig
+          grep -E '^CONFIG_(LTO_|CFI_CLANG|DEBUG_INFO_BTF|SCSI_UFS_SPRD|FUEL_GAUGE_SC27XX|DMABUF_HEAPS)' "$OUT/.config" || true
+
+      - name: Build kernel, in-tree modules, DTBs
+        run: |
+          set -o pipefail
+          cd "$GITHUB_WORKSPACE/src/common"
+          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__"
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 HOSTCC=gcc HOSTCXX=g++ DEPMOD=depmod DTC_FLAGS=-@ \
+            -j"$(nproc)" Image Image.gz modules dtbs 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 HOSTCC=gcc HOSTCXX=g++ DEPMOD=depmod \
+            INSTALL_MOD_PATH="$GITHUB_WORKSPACE/modroot" INSTALL_MOD_STRIP=1 modules_install 2>&1 | tail -5
+          ls -l "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
+          cat "$GITHUB_WORKSPACE/out/include/config/kernel.release"
+
+      - name: Build external modules
+        continue-on-error: true
+        run: |
+          cd "$GITHUB_WORKSPACE/src"
+          export BSP_BOARD_CAMERA_MODULE_ISP_VERSION="isp2.6" BSP_BOARD_CAMERA_MODULE_ISP_ADAPT_VERSION="qogirl6" \
+                 BSP_BOARD_CAMERA_MODULE_CPP_VERSION="lite_r6p0" BSP_BOARD_CAMERA_MODULE_CSI_VERSION="receiver_r3p1" \
+                 BSP_BOARD_CAMERA_MODULE_DVFS="qogirl6" KCFLAGS="-D__ANDROID_COMMON_KERNEL__"
+          if [ "${{ inputs.ext_modules }}" = "all" ]; then
+            LIST="$(grep -o '^\.\./modules/[^ ]*' "common/$BUILD_CONFIG" | sed 's#^\.\./modules/##')"
+          else
+            LIST="$(for m in ${{ inputs.ext_modules }}; do echo "kernel5.15/$m"; done)"
+          fi
+          echo "$LIST"
+          EXTRA=""; : > "$GITHUB_WORKSPACE/ext_results.txt"
+          for p in $LIST; do
+            M="$GITHUB_WORKSPACE/src/modules/$p"
+            [ -d "$M" ] || { echo "MISSING $p" | tee -a "$GITHUB_WORKSPACE/ext_results.txt"; continue; }
+            if make -C common O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 HOSTCC=gcc HOSTCXX=g++ DEPMOD=depmod \
+                 M="$M" KBUILD_EXTRA_SYMBOLS="$EXTRA" -j"$(nproc)" modules > "$GITHUB_WORKSPACE/ext_$(echo $p | tr / _).log" 2>&1; then
+              make -C common O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 DEPMOD=depmod M="$M" \
+                 INSTALL_MOD_PATH="$GITHUB_WORKSPACE/modroot" INSTALL_MOD_STRIP=1 modules_install >/dev/null 2>&1 || true
+              [ -f "$M/Module.symvers" ] && EXTRA="$EXTRA $M/Module.symvers"
+              echo "OK      $p" | tee -a "$GITHUB_WORKSPACE/ext_results.txt"
+            else
+              echo "FAILED  $p (see ext_*.log)" | tee -a "$GITHUB_WORKSPACE/ext_results.txt"
+            fi
+          done
+          cat "$GITHUB_WORKSPACE/ext_results.txt"
+
+      - name: Collect output
+        if: always()
+        run: |
+          D="$GITHUB_WORKSPACE/dist"; mkdir -p "$D/dtb"
+          B="$GITHUB_WORKSPACE/out/arch/arm64/boot"
+          cp "$B/Image" "$B/Image.gz" "$D/" 2>/dev/null || true
+          lz4 -l -9 -f "$B/Image" "$D/Image.lz4" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/out/.config" "$D/config" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/out/System.map" "$D/" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/out/include/config/kernel.release" "$D/" 2>/dev/null || true
+          cp "$B"/dts/sprd/ums9230*.dtb "$B"/dts/sprd/ums9230*.dtbo "$D/dtb/" 2>/dev/null || true
+          tar -czf "$D/dtb.tar.gz" -C "$D" dtb 2>/dev/null || true
+          rm -rf "$D/dtb"
+          [ -d "$GITHUB_WORKSPACE/modroot" ] && tar --zstd -cf "$D/modules.tar.zst" -C "$GITHUB_WORKSPACE/modroot" . || true
+          cp "$GITHUB_WORKSPACE/ext_results.txt" "$D/" 2>/dev/null || true
+          gzip -c "$GITHUB_WORKSPACE/build.log" > "$D/build.log.gz" 2>/dev/null || true
+          tar -czf "$D/ext_logs.tar.gz" -C "$GITHUB_WORKSPACE" $(cd "$GITHUB_WORKSPACE" && ls ext_*.log 2>/dev/null) 2>/dev/null || true
+          ls -lh "$D"
+
+      - name: Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$GITHUB_WORKSPACE/dist"
+          REL="$(cat kernel.release 2>/dev/null || echo build-failed)"
+          gh release create "k515-${{ github.run_number }}" --repo "$GITHUB_REPOSITORY" \
+            --title "UMS9230 $REL (run ${{ github.run_number }})" \
+            --notes "Built from realme-kernel-opensource, branch ${{ inputs.branch }}, clang $CLANG_VERSION, lto=${{ inputs.lto }}. See ext_results.txt for external modules." \
+            --target "${{ github.sha }}" \
+            ./*
