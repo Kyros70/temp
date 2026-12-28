@@ -1,4 +1,4 @@
-name: Dump super.img to GoFile
+name: Dump MyOS partitions to GoFile
 
 on:
   workflow_dispatch:
@@ -23,6 +23,7 @@ jobs:
           pip install payload_dumper
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor
           git clone --depth 1 https://github.com/xpirt/sdat2img
+          git clone --depth 1 https://github.com/unix3dgforce/lpunpack
 
       - name: Download and unpack
         env:
@@ -66,20 +67,29 @@ jobs:
 
           super=$(find parts work -type f \( -iname 'super.img' -o -iname 'super*.img' \) -print -quit)
           if [ -n "$super" ]; then
-            mv "$super" out/super.img
+            python3 lpunpack/lpunpack.py -p product_a,system_a,system_ext_a "$super" out
           else
-            echo "::warning::No super.img in this firmware, uploading partition images instead"
-            find parts work -type f -iname '*.img' -exec mv -n {} out/ \;
+            # OTA-style firmware: partitions already separate
+            for n in product system_a system system_ext product_a system_ext_a; do
+              f=$(find parts work -type f -iname "$n.img" -print -quit)
+              [ -z "$f" ] || mv "$f" "out/${n%_a}_a.img"
+            done
           fi
-          ls -lh out
-          [ -n "$(ls -A out)" ] || { echo "::error::Nothing extracted, check the file list above"; exit 1; }
           rm -rf work parts
+          ls -lh out
+          for n in product_a system_a system_ext_a; do
+            [ -s "out/$n.img" ] || { echo "::error::$n.img is missing or empty"; exit 1; }
+          done
 
-      - name: Compress (xz -9e)
+      - name: Compress (xz -9e) and test
+        shell: bash
         run: |
           cd out
-          for f in *.img; do xz -9e -T0 -v "$f"; done
-          sha256sum *.xz > sha256.txt
+          tar -cf - product_a.img system_a.img system_ext_a.img | xz -9e -T0 > myos_partitions.tar.xz
+          rm ./*.img
+          xz -tv myos_partitions.tar.xz
+          sha256sum myos_partitions.tar.xz > sha256.txt
+          ls -lh
 
       - name: Upload to GoFile (guest)
         run: |
