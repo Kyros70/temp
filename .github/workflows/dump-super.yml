@@ -6,7 +6,7 @@ on:
       url:
         description: Firmware URL
         required: true
-        default: "https://oss.ztedevices.com/prod/cn/direct/germany/a75/481380B0519MyOS13.0.1_Z2359_EEA(SD_card_software).zip"
+        default: "https://drive.google.com/uc?id=1HPLicbprJ763JYdP_OMTUikER33to_IV"
 
 jobs:
   dump:
@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y p7zip-full brotli xz-utils jq
-          pip install payload_dumper
+          pip install payload_dumper gdown
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor
           git clone --depth 1 https://github.com/xpirt/sdat2img
 
@@ -29,9 +29,8 @@ jobs:
           URL: ${{ inputs.url }}
         run: |
           mkdir work
-          curl -fL --retry 5 -o fw.zip "${URL// /%20}"
-          7z x -y -owork fw.zip >/dev/null
-          rm fw.zip
+          gdown "$URL" -O work/
+          ls -lh work
           # unpack nested archives
           for i in 1 2; do
             find work -type f \( -iname '*.zip' -o -iname '*.7z' -o -iname '*.rar' \) -print0 |
