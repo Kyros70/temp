@@ -1,0 +1,96 @@
+name: Dump super.img to GoFile
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Firmware URL
+        required: true
+        default: "https://oss.ztedevices.com/prod/cn/direct/germany/a75/481380B0519MyOS13.0.1_Z2359_EEA(SD_card_software).zip"
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full brotli xz-utils jq
+          pip install payload_dumper
+          git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor
+          git clone --depth 1 https://github.com/xpirt/sdat2img
+
+      - name: Download and unpack
+        env:
+          URL: ${{ inputs.url }}
+        run: |
+          mkdir work
+          curl -fL --retry 5 -o fw.zip "${URL// /%20}"
+          7z x -y -owork fw.zip >/dev/null
+          rm fw.zip
+          # unpack nested archives
+          for i in 1 2; do
+            find work -type f \( -iname '*.zip' -o -iname '*.7z' -o -iname '*.rar' \) -print0 |
+              while IFS= read -r -d '' a; do
+                7z x -y -o"${a}_d" "$a" >/dev/null && rm "$a"
+              done
+          done
+          find work -type f -printf '%s\t%p\n'
+
+      - name: Extract images
+        run: |
+          mkdir out parts
+          find work -type f -iname '*.pac' -print0 | while IFS= read -r -d '' p; do
+            python3 PAC-Extractor/extractor.py "$p" parts > pac.log || { tail -20 pac.log; exit 1; }
+            rm "$p"
+          done
+          find work -type f -name payload.bin -print0 | while IFS= read -r -d '' p; do
+            payload_dumper --out parts "$p"
+          done
+          find work -type f -name '*.new.dat.br' -print0 | while IFS= read -r -d '' f; do
+            brotli -d --rm "$f"
+          done
+          find work -type f -name '*.new.dat' -print0 | while IFS= read -r -d '' f; do
+            base="${f%.new.dat}"
+            python3 sdat2img/sdat2img.py "$base.transfer.list" "$f" "parts/$(basename "$base").img"
+            rm "$f"
+          done
+
+          super=$(find parts work -type f \( -iname 'super.img' -o -iname 'super*.img' \) -print -quit)
+          if [ -n "$super" ]; then
+            mv "$super" out/super.img
+          else
+            echo "::warning::No super.img in this firmware, uploading partition images instead"
+            find parts work -type f -iname '*.img' -exec mv -n {} out/ \;
+          fi
+          ls -lh out
+          [ -n "$(ls -A out)" ] || { echo "::error::Nothing extracted, check the file list above"; exit 1; }
+          rm -rf work parts
+
+      - name: Compress (xz -9e)
+        run: |
+          cd out
+          for f in *.img; do xz -9e -T0 -v "$f"; done
+          sha256sum *.xz > sha256.txt
+
+      - name: Upload to GoFile (guest)
+        run: |
+          token=""; folder=""; link=""
+          for f in out/*; do
+            args=(-F "file=@$f")
+            [ -n "$token" ] && args+=(-H "Authorization: Bearer $token" -F "folderId=$folder")
+            res=$(curl -fsS --retry 3 "${args[@]}" https://upload.gofile.io/uploadfile)
+            [ "$(jq -r .status <<<"$res")" = ok ] || { echo "::error::Upload failed for $f"; exit 1; }
+            if [ -z "$token" ]; then
+              token=$(jq -r .data.guestToken <<<"$res")
+              echo "::add-mask::$token"
+              folder=$(jq -r .data.parentFolder <<<"$res")
+              link=$(jq -r .data.downloadPage <<<"$res")
+            fi
+          done
+          echo "::notice::Download: $link"
+          echo "Download: $link" >> "$GITHUB_STEP_SUMMARY"
