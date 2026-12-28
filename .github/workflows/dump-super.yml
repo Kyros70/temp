@@ -85,10 +85,11 @@ jobs:
         shell: bash
         run: |
           cd out
-          tar -cf - product_a.img system_a.img system_ext_a.img | xz -9e -T0 > myos_partitions.tar.xz
-          rm ./*.img
-          xz -tv myos_partitions.tar.xz
-          sha256sum myos_partitions.tar.xz > sha256.txt
+          for f in product_a.img system_a.img system_ext_a.img; do
+            xz -9e -T0 -v "$f"
+            xz -tv "$f.xz"
+          done
+          sha256sum ./*.xz > sha256.txt
           ls -lh
 
       - name: Upload to GoFile (guest)
