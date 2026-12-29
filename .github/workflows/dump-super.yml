@@ -6,7 +6,11 @@ on:
       url:
         description: Firmware URL
         required: true
-        default: "https://cdn.pixeldrain.eu.cc/Z3KrAc79"
+        default: "https://gofile.io/d/mtyZqK79"
+      password:
+        description: Archive password, if any
+        required: false
+        default: ""
       list_only:
         description: Only list apps and sizes, no upload
         type: boolean
@@ -23,24 +27,33 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file
+          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file p7zip-rar
           pip install payload_dumper
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor
           git clone --depth 1 https://github.com/xpirt/sdat2img
           git clone --depth 1 https://github.com/unix3dgforce/lpunpack
+          git clone --depth 1 https://github.com/ltsdw/gofile-downloader
+          pip install requests
 
       - name: Download and unpack
         env:
           URL: ${{ inputs.url }}
+          PASS: ${{ inputs.password }}
         run: |
           mkdir work
-          aria2c -x8 -s8 -k1M --max-tries=5 --retry-wait=5 --content-disposition-default-utf8=true -d work "$URL"
+          case "$URL" in
+            *gofile.io/d/*)
+              GF_DOWNLOAD_DIR="$PWD/work" python3 gofile-downloader/gofile-downloader.py "$URL" ;;
+            *)
+              aria2c -x8 -s8 -k1M --max-tries=5 --retry-wait=5 --content-disposition-default-utf8=true -d work "$URL" ;;
+          esac
+          [ -n "$(find work -type f)" ] || { echo "::error::Nothing downloaded"; exit 1; }
           ls -lh work
           # unpack archives (and nested ones), detected by content
           for i in 1 2 3; do
             find work -type f -print0 | while IFS= read -r -d '' a; do
               case "$(file -b "$a")" in
-                Zip*|7-zip*|RAR*) 7z x -y -o"${a}_d" "$a" >/dev/null && rm "$a" ;;
+                Zip*|7-zip*|RAR*) 7z x -y -p"$PASS" -o"${a}_d" "$a" >/dev/null && rm "$a" ;;
               esac
             done
           done
