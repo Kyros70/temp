@@ -7,6 +7,10 @@ on:
         description: Firmware URL
         required: true
         default: "https://cdn.pixeldrain.eu.cc/Z3KrAc79"
+      list_only:
+        description: Only list apps and sizes, no upload
+        type: boolean
+        default: true
 
 jobs:
   dump:
@@ -81,7 +85,24 @@ jobs:
             [ -s "out/$n.img" ] || { echo "::error::$n.img is missing or empty"; exit 1; }
           done
 
+      - name: List apps and sizes
+        run: |
+          mkdir mnt
+          for n in product_a system_a system_ext_a; do
+            sudo mount -o loop,ro "out/$n.img" mnt
+            {
+              echo "### $n ($(findmnt -no FSTYPE mnt))"
+              echo '```'
+              sudo find mnt -type d \( -name app -o -name priv-app -o -name data-app -o -name preinstall \) -prune -print0 |
+                while IFS= read -r -d '' d; do sudo find "$d" -mindepth 1 -maxdepth 1 -exec du -sh {} +; done |
+                sort -rh | sed 's|\tmnt/|\t|'
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            sudo umount mnt
+          done
+
       - name: Compress (xz -9e) and test
+        if: ${{ !inputs.list_only }}
         shell: bash
         run: |
           cd out
@@ -93,6 +114,7 @@ jobs:
           ls -lh
 
       - name: Upload to GoFile (guest)
+        if: ${{ !inputs.list_only }}
         run: |
           token=""; folder=""; link=""
           for f in out/*; do
