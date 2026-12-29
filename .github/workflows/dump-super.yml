@@ -23,14 +23,14 @@ jobs:
     steps:
       - name: Install tools
         run: |
+          sudo add-apt-repository -y multiverse
           sudo apt-get update
-          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file unar
+          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file unrar
           pip install payload_dumper
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor
           git clone --depth 1 https://github.com/xpirt/sdat2img
           git clone --depth 1 https://github.com/unix3dgforce/lpunpack
-          git clone --depth 1 https://github.com/ltsdw/gofile-downloader
-          pip install requests
+          pip install -U gallery-dl
 
       - name: Download and unpack
         env:
@@ -40,7 +40,7 @@ jobs:
           mkdir work
           case "$URL" in
             *gofile.io/d/*)
-              GF_DOWNLOAD_DIR="$PWD/work" python3 gofile-downloader/gofile-downloader.py "$URL" ;;
+              gallery-dl --retries 10 -D "$PWD/work" "$URL" ;;
             *)
               aria2c -x8 -s8 -k1M --max-tries=5 --retry-wait=5 --content-disposition-default-utf8=true -d work "$URL" ;;
           esac
@@ -51,7 +51,10 @@ jobs:
             find work -type f -print0 | while IFS= read -r -d '' a; do
               case "$(file -b "$a")" in
                 Zip*|7-zip*) 7z x -y -p"$PASS" -o"${a}_d" "$a" >/dev/null && rm "$a" ;;
-                RAR*) mkdir -p "${a}_d" && unar -q -f -D ${PASS:+-p "$PASS"} -o "${a}_d" "$a" && rm "$a" ;;
+                RAR*) mkdir -p "${a}_d"
+                  ls -l "$a"
+                  unrar x -o+ -idp -p"${PASS:--}" "$a" "${a}_d/" || { df -h .; echo "::error::RAR extraction failed"; exit 1; }
+                  rm "$a" ;;
               esac
             done
           done
