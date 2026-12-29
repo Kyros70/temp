@@ -11,10 +11,14 @@ on:
         description: Archive password, if any
         required: false
         default: ""
+      remove:
+        description: App folders to delete (space separated)
+        required: false
+        default: "product_a/priv-app/Velvet product_a/app/Photos product_a/app/Gmail2 product_a/app/YouTube product_a/app/Maps product_a/app/Meet product_a/app/YTMusic product_a/app/Drive product_a/app/Chrome product_a/app/Videos product_a/app/talkback product_a/app/SwitchAccess product_a/app/CalendarGoogle product_a/app/Keep product_a/priv-app/Wellbeing product_a/priv-app/PersonalSafety product_a/priv-app/GoogleRestore product_a/priv-app/AndroidAutoStub product_a/app/GoogleLocationHistory product_a/priv-app/FamilyLinkParentalControls system_a/system/app/facebook-appmanager system_a/system/priv-app/facebook-services system_a/system/priv-app/facebook-installer"
       list_only:
         description: Only list apps and sizes, no upload
         type: boolean
-        default: true
+        default: false
 
 jobs:
   dump:
@@ -25,7 +29,7 @@ jobs:
         run: |
           sudo add-apt-repository -y multiverse
           sudo apt-get update
-          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file unrar
+          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file unrar erofs-utils rsync
           pip install payload_dumper
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor
           git clone --depth 1 https://github.com/xpirt/sdat2img
@@ -114,6 +118,33 @@ jobs:
             } | tee -a "$GITHUB_STEP_SUMMARY"
             sudo umount mnt
           done
+
+      - name: Debloat and repack
+        if: ${{ !inputs.list_only }}
+        shell: bash
+        env:
+          REMOVE: ${{ inputs.remove }}
+        run: |
+          set -f
+          for n in product_a system_a system_ext_a; do
+            mkdir tree
+            sudo mount -o loop,ro "out/$n.img" mnt
+            sudo rsync -aHAX mnt/ tree/
+            sudo umount mnt
+            for item in $REMOVE; do
+              case "$item" in *..*) echo "::error::Bad path $item"; exit 1 ;; esac
+              [[ $item == "$n"/?* ]] || continue
+              path="tree/${item#"$n"/}"
+              if sudo test -d "$path"; then sudo rm -rf -- "$path"; echo "removed $item"
+              else echo "::warning::not found: $item"; fi
+            done
+            rm "out/$n.img"
+            sudo mkfs.erofs -zlz4hc,9 -T 1230768000 "out/$n.img" tree
+            sudo chown "$USER" "out/$n.img"
+            sudo rm -rf tree
+            fsck.erofs "out/$n.img"
+          done
+          ls -lh out
 
       - name: Compress (xz -9e) and test
         if: ${{ !inputs.list_only }}
