@@ -21,13 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file p7zip-rar
+          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file unar
           pip install payload_dumper
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor
           git clone --depth 1 https://github.com/xpirt/sdat2img
@@ -53,7 +50,8 @@ jobs:
           for i in 1 2 3; do
             find work -type f -print0 | while IFS= read -r -d '' a; do
               case "$(file -b "$a")" in
-                Zip*|7-zip*|RAR*) 7z x -y -p"$PASS" -o"${a}_d" "$a" >/dev/null && rm "$a" ;;
+                Zip*|7-zip*) 7z x -y -p"$PASS" -o"${a}_d" "$a" >/dev/null && rm "$a" ;;
+                RAR*) mkdir -p "${a}_d" && unar -q -f -D ${PASS:+-p "$PASS"} -o "${a}_d" "$a" && rm "$a" ;;
               esac
             done
           done
