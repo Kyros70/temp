@@ -11,10 +11,14 @@ on:
         description: Archive password, if any
         required: false
         default: ""
+      debloat:
+        description: Remove the apps listed below
+        type: boolean
+        default: false
       remove:
         description: App folders to delete (space separated)
         required: false
-        default: "product_a/priv-app/Velvet product_a/app/Photos product_a/app/Gmail2 product_a/app/YouTube product_a/app/Maps product_a/app/Meet product_a/app/YTMusic product_a/app/Drive product_a/app/Chrome product_a/app/Videos product_a/app/talkback product_a/app/SwitchAccess product_a/app/CalendarGoogle product_a/app/Keep product_a/priv-app/Wellbeing product_a/priv-app/PersonalSafety product_a/priv-app/GoogleRestore product_a/priv-app/AndroidAutoStub product_a/app/GoogleLocationHistory product_a/priv-app/FamilyLinkParentalControls system_a/system/app/facebook-appmanager system_a/system/priv-app/facebook-services system_a/system/priv-app/facebook-installer"
+        default: "product_a/priv-app/Velvet product_a/app/Photos product_a/app/Gmail2 product_a/app/YouTube product_a/app/Maps product_a/app/Meet product_a/app/YTMusic product_a/app/Drive product_a/app/Chrome product_a/app/Videos product_a/app/talkback product_a/app/SwitchAccess product_a/app/CalendarGoogle product_a/app/Keep product_a/priv-app/Wellbeing product_a/priv-app/PersonalSafety product_a/priv-app/GoogleRestore product_a/priv-app/AndroidAutoStub product_a/app/GoogleLocationHistory product_a/priv-app/FamilyLinkParentalControls product_a/priv-app/Messages product_a/app/SpeechServicesByGoogle product_a/priv-app/AndroidSystemIntelligence product_a/priv-app/PrivateComputeServices product_a/app/CalculatorGoogle product_a/priv-app/Turbo product_a/priv-app/EuiccGoogle product_a/priv-app/GWP product_a/priv-app/CrossDeviceServices system_a/system/app/facebook-appmanager system_a/system/priv-app/facebook-services system_a/system/priv-app/facebook-installer"
       list_only:
         description: Only list apps and sizes, no upload
         type: boolean
@@ -29,7 +33,7 @@ jobs:
         run: |
           sudo add-apt-repository -y multiverse
           sudo apt-get update
-          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file unrar erofs-utils rsync
+          sudo apt-get install -y p7zip-full brotli xz-utils jq aria2 file unrar erofs-utils rsync zip unzip
           pip install payload_dumper
           git clone --depth 1 https://github.com/bismoy-bot/PAC-Extractor
           git clone --depth 1 https://github.com/xpirt/sdat2img
@@ -120,7 +124,7 @@ jobs:
           done
 
       - name: Debloat and repack
-        if: ${{ !inputs.list_only }}
+        if: ${{ !inputs.list_only && inputs.debloat }}
         shell: bash
         env:
           REMOVE: ${{ inputs.remove }}
@@ -146,16 +150,14 @@ jobs:
           done
           ls -lh out
 
-      - name: Compress (xz -9e) and test
+      - name: Zip and test
         if: ${{ !inputs.list_only }}
-        shell: bash
         run: |
           cd out
-          for f in product_a.img system_a.img system_ext_a.img; do
-            xz -9e -T0 -v "$f"
-            xz -tv "$f.xz"
-          done
-          sha256sum ./*.xz > sha256.txt
+          zip -9 myos_images.zip product_a.img system_a.img system_ext_a.img
+          unzip -tq myos_images.zip
+          rm product_a.img system_a.img system_ext_a.img
+          sha256sum myos_images.zip > sha256.txt
           ls -lh
 
       - name: Upload to GoFile (guest)
